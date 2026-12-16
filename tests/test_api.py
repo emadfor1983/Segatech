@@ -57,3 +57,9 @@ def test_clear_is_bound_to_the_local_page(tmp_path):
     assert owner.post("/api/session", json={"scenario": "healthy"}).status_code == 200
     wrong_host = owner.post("/api/session", headers={"host": "evil.example"}, json={"scenario": "healthy"})
     assert wrong_host.status_code == 403
+    remote = TestClient(create_app(tmp_path), client=("192.168.1.20", 50000))
+    page = remote.get("/", headers={"host": "127.0.0.1"})
+    assert page.status_code == 200
+    assert "automind_session" not in page.cookies
+    spoofed = remote.post("/api/session", headers={"host": "127.0.0.1"}, json={"scenario": "healthy"})
+    assert spoofed.status_code == 403

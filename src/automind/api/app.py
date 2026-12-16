@@ -65,6 +65,15 @@ class ClearIn(BaseModel):
 
 
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
+# Peer addresses, not the Host header. "testclient" is Starlette's TestClient
+# socket name; a real TCP peer is an IP and cannot claim that string.
+_LOCAL_PEERS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _peer_is_local(request: Request) -> bool:
+    if request.client is None:
+        return False
+    return request.client.host in _LOCAL_PEERS
 
 
 class SessionBox:
@@ -83,14 +92,15 @@ def create_app(data_dir: Path, license_mode: LicenseMode = "internal") -> FastAP
 
     @app.middleware("http")
     async def operator_gate(request: Request, call_next):
+        local = _peer_is_local(request)
         if request.url.path.startswith("/api"):
             host = request.headers.get("host", "").rsplit(":", 1)[0].strip("[]")
-            if host not in _LOCAL_HOSTS:
+            if not local or host not in _LOCAL_HOSTS:
                 return JSONResponse({"detail": "الخدمة للابتوب المحلي فقط"}, status_code=403)
             if request.cookies.get("automind_session") != app.state.box.operator_secret:
                 return JSONResponse({"detail": "الجلسة مو مربوطة بهالصفحة"}, status_code=403)
         response = await call_next(request)
-        if request.url.path == "/" or request.url.path.startswith("/static"):
+        if local and (request.url.path == "/" or request.url.path.startswith("/static")):
             response.set_cookie(
                 "automind_session",
                 app.state.box.operator_secret,
