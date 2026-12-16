@@ -323,6 +323,14 @@ class Diagnostician:
         try:
             before = self._fresh_context()
         except RuntimeError as exc:
+            self.guard.audit.append(
+                {
+                    "kind": "denied",
+                    "operation": Operation.CLEAR_DTCS,
+                    "vin": None if self.last_scan is None else self.last_scan.vin,
+                    "reasons_ar": [str(exc)],
+                }
+            )
             return ClearResult(cleared=False, reasons_ar=[str(exc)], stored_after=[])
         before_codes = list(before.codes)
         before_mode06 = [test.model_dump() for test in link.client.read_mode06()] if self.last_scan else []

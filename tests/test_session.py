@@ -308,6 +308,7 @@ def test_clear_reports_a_missing_reading_instead_of_raising(tmp_path):
     result = agent.perform_clear(challenge.token, CLEAR_PHRASE, True)
     assert result.cleared is False
     assert any("الدورات" in reason for reason in result.reasons_ar)
+    assert any(row["kind"] == "denied" and row["operation"] == "clear_dtcs" for row in agent.guard.audit.records())
 
 
 def test_voltage_repair_ignores_an_unreadable_pending_list(tmp_path):

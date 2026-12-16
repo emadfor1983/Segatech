@@ -352,6 +352,15 @@ async function doClear(phrase, accepted) {
     const message = result.cleared ? "تم المسح. إذا العطل لسا موجود اللمبة بترجع." : result.reasons_ar.join(" ");
     $("panel-clear").appendChild(el("p", result.cleared ? "ok" : "warn", message));
   } catch (error) {
+    state.challenge = null;
+    try {
+      const session = await api("/api/session");
+      state.scan = session.scan;
+      state.verifications = session.verifications;
+      renderScan();
+    } catch {
+      // The follow-up read failed too. Drop the used confirmation anyway.
+    }
     renderClear();
     $("panel-clear").appendChild(el("p", "warn", error.message));
   } finally {
