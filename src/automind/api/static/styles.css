@@ -1,0 +1,169 @@
+:root {
+  color-scheme: dark;
+  --bg: #121612;
+  --panel: #1b211c;
+  --ink: #f3efe2;
+  --muted: #b7b1a1;
+  --line: #31382f;
+  --amber: #e2a322;
+  --green: #8fbf7a;
+  --red: #e07a68;
+  --paper: #f6f1e4;
+  --ink-dark: #1a1c16;
+  font-family: "Noto Sans Arabic", "Noto Kufi Arabic", sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(circle at top right, rgba(226, 163, 34, 0.08), transparent 28%),
+    var(--bg);
+  color: var(--ink);
+}
+
+.top, .standing, .layout { padding-inline: 1.4rem; }
+
+.top {
+  display: flex;
+  justify-content: space-between;
+  gap: 1.5rem;
+  align-items: end;
+  padding-top: 1.2rem;
+}
+
+.mark {
+  margin: 0;
+  letter-spacing: 0.18em;
+  color: var(--amber);
+  font-size: 0.78rem;
+}
+
+h1 {
+  margin: 0;
+  font-family: "Noto Kufi Arabic", "Noto Sans Arabic", sans-serif;
+  font-size: 2.1rem;
+  font-weight: 700;
+}
+
+.lede { max-width: 38rem; color: var(--muted); margin: 0; }
+
+.standing {
+  margin: 1rem 1.4rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--amber);
+  background: rgba(226, 163, 34, 0.08);
+  color: #f6ddaa;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 18rem 1fr;
+  gap: 1rem;
+  padding-bottom: 2rem;
+}
+
+.bench, .panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 1rem;
+}
+
+label { display: block; margin: 0.8rem 0 0.3rem; color: var(--muted); }
+
+select, textarea, input[type="text"] {
+  width: 100%;
+  background: #10140f;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding: 0.55rem 0.6rem;
+  font: inherit;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  background: var(--amber);
+  color: #1a1406;
+  padding: 0.65rem 0.8rem;
+  margin-top: 0.7rem;
+  font-weight: 700;
+}
+
+button.secondary, .tab {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.tabs { display: flex; gap: 0.4rem; margin-bottom: 0.6rem; flex-wrap: wrap; }
+.tab { margin-top: 0; }
+.tab.active { border-color: var(--amber); color: var(--amber); }
+
+.identity { margin: 1rem 0 0; }
+.identity dt { color: var(--muted); }
+.identity dd { margin: 0 0 0.6rem; font-family: "DejaVu Sans Mono", monospace; direction: ltr; text-align: right; }
+
+.card {
+  border: 1px solid var(--line);
+  padding: 0.9rem;
+  margin-bottom: 0.7rem;
+  background: #151a15;
+}
+
+.card h2, .card h3 { margin: 0 0 0.4rem; font-size: 1.15rem; }
+
+.row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+
+.badge, .stamp {
+  border: 1px solid var(--line);
+  padding: 0.1rem 0.45rem;
+  font-size: 0.85rem;
+}
+
+.badge.stop, .stamp.present { color: var(--red); border-color: var(--red); }
+.badge.caution { color: var(--amber); border-color: var(--amber); }
+.badge.drive, .stamp.open, .ok { color: var(--green); border-color: var(--green); }
+.badge.red { color: var(--red); border-color: var(--red); }
+
+.code {
+  font-family: "DejaVu Sans Mono", monospace;
+  direction: ltr;
+  display: inline-block;
+}
+
+ol.steps { padding-inline-start: 1.2rem; }
+ol.steps li { margin: 0.35rem 0; }
+
+.trace { color: var(--muted); font-family: "DejaVu Sans Mono", monospace; direction: ltr; text-align: left; font-size: 0.86rem; }
+.trace li { margin: 0.15rem 0; }
+
+.report {
+  background: var(--paper);
+  color: var(--ink-dark);
+  padding: 1.2rem;
+}
+
+.report h2 { font-family: "Noto Kufi Arabic", sans-serif; }
+
+.warn { color: var(--red); }
+
+.check { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.8rem; }
+.check input { width: auto; }
+
+@media (max-width: 860px) {
+  .layout { grid-template-columns: 1fr; }
+  .top { flex-direction: column; align-items: start; }
+}
+
+@media print {
+  body { background: white; color: black; }
+  .top, .standing, .bench, .tabs { display: none !important; }
+  .panel { display: none !important; }
+  #panel-report { display: block !important; background: white; border: 0; }
+  #panel-report .report { background: white; }
+}

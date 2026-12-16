@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+# Runtime audit log and vehicle history. The slash keeps knowledge/data tracked.
+/data/
+.coverage
+htmlcov/
