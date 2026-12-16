@@ -98,6 +98,8 @@ class SimTransport:
 
     def __init__(self, ecu: Ecu) -> None:
         self.ecu = ecu
+        self.fail_stored_after_clear = False
+        self._saw_clear = False
 
     def transact(self, command: str) -> str:
         cmd = command.strip().upper().replace(" ", "")
@@ -126,6 +128,8 @@ class SimTransport:
             pid = int(cmd[2:], 16)
             return encode_mode01(pid, self.ecu.pid_value(pid))
         if cmd == "03":
+            if self.fail_stored_after_clear and self._saw_clear:
+                return "NO DATA"
             return encode_dtc_response(0x03, self.ecu.stored)
         if cmd == "07":
             return encode_dtc_response(0x07, self.ecu.pending_now())
@@ -146,6 +150,7 @@ class SimTransport:
             if self.ecu.gateway:
                 return "7F0433"
             self.ecu.clear()
+            self._saw_clear = True
             return "44"
         return "?"
 

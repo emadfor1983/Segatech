@@ -52,6 +52,8 @@ async function loadScenarios() {
 
 async function connect() {
   if ($("connect").disabled) return;
+  const hadScan = state.scan !== null;
+  let opened = false;
   $("connect").disabled = true;
   $("scan").disabled = true;
   try {
@@ -70,6 +72,7 @@ async function connect() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ scenario: $("scenario").value }),
   });
+  opened = true;
   $("scan").disabled = false;
   state.scan = null;
   state.verifications = [];
@@ -77,6 +80,7 @@ async function connect() {
   $("panel-scan").replaceChildren(el("p", null, "متصلة. اضغط افحص."));
   } finally {
     $("connect").disabled = false;
+    $("scan").disabled = !(opened || hadScan);
   }
 }
 

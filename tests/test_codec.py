@@ -5,6 +5,7 @@ from automind.obd.codec import (
     decode_mode06,
     decode_readiness,
     decode_vin,
+    elm_payload,
     encode_dtc,
     encode_dtc_response,
     encode_mode01,
@@ -45,6 +46,11 @@ def test_can_count_byte_and_a_second_module_are_not_codes():
     assert decode_dtc_response(two_modules, 0x03, can=True) == ["P0455"]
     classic = bytes.fromhex("4304550457000043000000000000")
     assert decode_dtc_response(classic, 0x03, can=False) == ["P0455", "P0457"]
+
+
+def test_segment_prefixes_are_not_part_of_the_dtc_bytes():
+    raw = "\n".join(["00A", "0: 43 02 04 55", "1: 04 57"])
+    assert decode_dtc_response(elm_payload(raw), 0x03, can=True) == ["P0455", "P0457"]
 
 
 def test_vin_frames_from_a_real_elm_layout():

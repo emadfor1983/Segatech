@@ -65,6 +65,32 @@ def parse_hex(response: str) -> bytes:
     return bytes.fromhex(text)
 
 
+def elm_payload(response: str) -> bytes:
+    """Bytes of an ELM reply, without a CAN length line or `0:` segment indexes.
+
+    Those digits are not ECU data. Leaving them in shifts DTC and Mode 06 bytes.
+    """
+    if is_no_data(response):
+        raise ValueError("empty OBD response")
+    kept: list[str] = []
+    for raw_line in response.replace("\r", "\n").split("\n"):
+        line = raw_line.strip().upper()
+        if not line or line == ">" or "SEARCHING" in line:
+            continue
+        if ":" in line:
+            line = line.split(":", 1)[1]
+        hexpart = re.sub(r"[^0-9A-F]", "", line)
+        # ELM prints the ISO-TP length as its own 3-digit line. A real reply is 2 or 4+ digits.
+        if len(hexpart) == 3:
+            continue
+        if hexpart:
+            kept.append(hexpart)
+    text = "".join(kept)
+    if len(text) % 2 or not text:
+        raise ValueError(f"unreadable OBD response: {response!r}")
+    return bytes.fromhex(text)
+
+
 def negative_response(payload: bytes) -> tuple[int, int] | None:
     """Return (service, nrc) when the ECU sent a 7F negative response."""
     for index in range(len(payload) - 2):

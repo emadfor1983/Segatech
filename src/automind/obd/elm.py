@@ -17,8 +17,8 @@ from automind.obd.codec import (
     decode_mode06,
     decode_readiness,
     decode_vin,
+    elm_payload,
     is_no_data,
-    parse_hex,
     negative_response,
 )
 
@@ -44,7 +44,9 @@ class ElmClient:
         if "41" not in ident.upper():
             raise ConnectionError("الدونغل ما رجّع استجابة OBD على 0100")
         protocol = self._ask("ATDP")
-        self.can = "CAN" in protocol.upper()
+        detected = _can_protocol(protocol)
+        if detected is not None:
+            self.can = detected
 
     def read_vin(self) -> str:
         self.trace.append("read_vin")
@@ -53,22 +55,30 @@ class ElmClient:
             raise ValueError("ما في رقم هيكل")
         return decode_vin(raw)
 
-    def read_dtcs(self, mode: int) -> list[str]:
+    def read_dtcs(self, mode: int) -> list[str] | None:
+        """Codes from one mode. None means the reply was not a DTC list.
+
+        `NO DATA`, a negative response, or a frame we cannot parse is not the
+        same as a car that stored nothing.
+        """
         label = {0x03: "read_dtcs:stored", 0x07: "read_dtcs:pending", 0x0A: "read_dtcs:permanent"}[mode]
         self.trace.append(label)
         raw = self._ask(f"{mode:02X}")
         if is_no_data(raw):
-            return []
+            return None
         try:
-            payload = parse_hex(raw)
+            payload = elm_payload(raw)
         except ValueError:
-            return []
+            return None
         denied = negative_response(payload)
         if denied and denied[1] == 0x33:
             raise GatewayDenied()
         if denied:
-            return []
-        return decode_dtc_response(payload, mode, can=self.can)
+            return None
+        try:
+            return decode_dtc_response(payload, mode, can=self.can)
+        except ValueError:
+            return None
 
     def read_pid(self, pid: int) -> PidReading | None:
         self.trace.append(f"read_pid:0x{pid:02X}")
@@ -76,7 +86,7 @@ class ElmClient:
         if is_no_data(raw):
             return None
         try:
-            return decode_mode01(pid, raw)
+            return decode_mode01(pid, elm_payload(raw).hex())
         except (ValueError, NegativeResponse):
             return None
 
@@ -86,7 +96,7 @@ class ElmClient:
         if is_no_data(raw):
             return None
         try:
-            return decode_readiness(raw)
+            return decode_readiness(elm_payload(raw).hex())
         except (ValueError, NegativeResponse):
             return None
 
@@ -96,7 +106,7 @@ class ElmClient:
         if is_no_data(raw):
             return None
         try:
-            return decode_freeze_pid(pid, raw)
+            return decode_freeze_pid(pid, elm_payload(raw).hex())
         except (ValueError, NegativeResponse):
             return None
 
@@ -106,7 +116,7 @@ class ElmClient:
         if is_no_data(raw):
             return []
         try:
-            return decode_mode06(raw)
+            return decode_mode06(elm_payload(raw).hex())
         except NegativeResponse as exc:
             if exc.security_denied:
                 raise GatewayDenied() from exc
@@ -123,7 +133,7 @@ class ElmClient:
         self.trace.append("probe_gateway")
         raw = self._ask("22F190")
         try:
-            payload = parse_hex(raw)
+            payload = elm_payload(raw)
         except ValueError:
             return "unknown", None
         denied = negative_response(payload)
@@ -137,7 +147,7 @@ class ElmClient:
     def clear_dtcs(self) -> None:
         self.trace.append("clear_dtcs")
         raw = self._ask("04")
-        payload = parse_hex(raw)
+        payload = elm_payload(raw)
         denied = negative_response(payload)
         if denied and denied[1] == 0x33:
             raise GatewayDenied()
@@ -146,3 +156,16 @@ class ElmClient:
 
     def _ask(self, command: str) -> str:
         return self.transport.transact(command)
+
+
+def _can_protocol(reply: str) -> bool | None:
+    """True for CAN, False for a named older protocol, None when the reply is useless.
+
+    A `?` or a timeout must not flip a CAN car onto the classic 6-byte layout.
+    """
+    text = reply.upper()
+    if "CAN" in text:
+        return True
+    if any(name in text for name in ("J1850", "ISO 9141", "ISO 14230", "KWP")):
+        return False
+    return None

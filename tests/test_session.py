@@ -5,7 +5,7 @@ from automind.guard.audit import AuditLog
 from automind.guard.policy import CLEAR_PHRASE, Guard
 from automind.knowledge.dtc_db import DEFAULT_CSV, DtcDb
 from automind.obd.codec import encode_dtc_response, encode_mode01, encode_vin
-from automind.obd.elm import ElmClient, GatewayDenied
+from automind.obd.elm import ElmClient, GatewayDenied, _can_protocol
 from automind.obd.simulator import SimTransport, load_scenario
 
 
@@ -224,6 +224,9 @@ def test_missing_optional_replies_do_not_abort_the_scan(tmp_path):
     assert scan.pending == []
     assert scan.mode06 == []
     assert scan.freeze == []
+    assert any("ما اكتملت" in warning for warning in scan.warnings_ar)
+    assert scan.clear_ready is False
+    assert not any(action.title_ar == "القراءة نظيفة" for action in scan.actions)
 
 
 def test_corrupt_history_does_not_block_the_next_scan(tmp_path):
@@ -243,6 +246,43 @@ def test_reconnect_closes_the_previous_transport(tmp_path):
     agent.link.transport.close = lambda: closed.append(True)
     agent.connect_scenario("evap_cap")
     assert closed == [True]
+
+
+def test_unreadable_confirmation_is_not_a_successful_clear(tmp_path):
+    agent = _agent(tmp_path)
+    agent.connect_scenario("misfire_fixed")
+    agent.scan()
+    challenge = agent.challenge_clear()
+    agent.link.transport.fail_stored_after_clear = True
+    result = agent.perform_clear(challenge.token, CLEAR_PHRASE, True)
+    assert result.cleared is False
+    assert any("ما نجحت" in reason for reason in result.reasons_ar)
+
+
+def test_unknown_protocol_reply_keeps_the_can_layout():
+    assert _can_protocol("?") is None
+    assert _can_protocol("ISO 15765-4 (CAN 11/500)") is True
+    assert _can_protocol("ISO 9141-2") is False
+
+    class Scripted:
+        def transact(self, command: str) -> str:
+            key = command.strip().upper().replace(" ", "")
+            if key == "ATZ":
+                return "ELM327 v1.5"
+            if key == "0100":
+                return "4100FFFFFFFF"
+            if key == "ATDP":
+                return "?"
+            if key.startswith("AT"):
+                return "OK"
+            if key == "03":
+                return "43 02 04 55 04 57"
+            return "NO DATA"
+
+    client = ElmClient(Scripted())
+    client.initialize()
+    assert client.can is True
+    assert client.read_dtcs(0x03) == ["P0455", "P0457"]
 
 
 def test_dtc_table_loads_with_the_package():

@@ -126,9 +126,19 @@ class Diagnostician:
         client = link.client
         client.trace.clear()
         vin = client.read_vin()
-        stored_codes = client.read_dtcs(0x03)
-        pending_codes = client.read_dtcs(0x07)
-        permanent_codes = client.read_dtcs(0x0A)
+        stored_raw = client.read_dtcs(0x03)
+        pending_raw = client.read_dtcs(0x07)
+        permanent_raw = client.read_dtcs(0x0A)
+        unread: list[str] = []
+        stored_codes = stored_raw if stored_raw is not None else []
+        pending_codes = pending_raw if pending_raw is not None else []
+        permanent_codes = permanent_raw if permanent_raw is not None else []
+        if stored_raw is None:
+            unread.append("المخزّنة")
+        if pending_raw is None:
+            unread.append("المعلّقة")
+        if permanent_raw is None:
+            unread.append("الدائمة")
         stored = [self._known(code) for code in stored_codes]
         pending = [self._known(code) for code in pending_codes]
         permanent = [self._known(code) for code in permanent_codes]
@@ -170,9 +180,19 @@ class Diagnostician:
         rpm_value = 0.0 if rpm is None else rpm
         speed_value = 999.0 if speed is None else speed
         voltage_value, voltage_repeat = (0.0, 0.0) if volts is None else volts
-        insights = [
-            battery_insight(rpm_value, voltage_value, link.crank_min_v, voltage_repeat),
-        ]
+        if rpm is None or volts is None:
+            insights = [
+                InsightView(
+                    kind="battery",
+                    level="watch",
+                    title_ar="قراءة الجهد أو الدورات ناقصة",
+                    detail_ar="ما رجع جهد وحدة التحكم أو دوران المحرك. ما بنحكم على البطارية من رقم ناقص.",
+                )
+            ]
+        else:
+            insights = [
+                battery_insight(rpm_value, voltage_value, link.crank_min_v, voltage_repeat),
+            ]
         misfire = misfire_insight(mode06, [item.code for item in pending])
         if misfire:
             insights.append(misfire)
@@ -187,7 +207,19 @@ class Diagnostician:
             )
 
         warnings = self._warnings(stored + pending, powertrain)
+        if unread:
+            warnings.insert(0, "قراءة الأكواد ما اكتملت: " + "، ".join(unread) + ". ما بنقول إن السيارة نظيفة.")
         actions = self._actions(stored, pending, permanent, powertrain, insights)
+        if unread:
+            actions = [item for item in actions if item.title_ar != "القراءة نظيفة"]
+            actions.insert(
+                0,
+                ActionView(
+                    kind="explain",
+                    title_ar="القراءة ناقصة",
+                    detail_ar="في قائمة أكواد ما رجع جوابها. المسح متوقف لين ما تنقرأ.",
+                ),
+            )
         gateway = _gateway_view(gateway_state, nrc)
         blockers, ready = self._clear_view(
             stored,
@@ -200,6 +232,12 @@ class Diagnostician:
             rpm_value,
             vin,
         )
+        if unread or rpm is None or volts is None:
+            ready = False
+            if unread:
+                blockers = ["قراءة الأكواد ما اكتملت، فالمسح متوقف", *blockers]
+            if rpm is None or volts is None:
+                blockers = ["الجهد أو الدورات ما انقرت، فالمسح متوقف", *blockers]
         scan = ScanView(
             vin=vin,
             powertrain=powertrain,
@@ -304,9 +342,16 @@ class Diagnostician:
                 stored_after=before_codes,
             )
         after = link.client.read_dtcs(0x03)
-        still_there = [code for code in before_codes if code in after]
-        cleared = not still_there
-        reasons = [f"السيارة قبلت المسح، بس هالأكواد رجعت: {'، '.join(still_there)}"] if still_there else []
+        if after is None:
+            still_there = list(before_codes)
+            cleared = False
+            reasons = ["المسح انبعت، بس قراءة الأكواد بعده ما نجحت. ما بنعتبره ناجح."]
+            after_codes = list(before_codes)
+        else:
+            still_there = [code for code in before_codes if code in after]
+            cleared = not still_there
+            reasons = [f"السيارة قبلت المسح، بس هالأكواد رجعت: {'، '.join(still_there)}"] if still_there else []
+            after_codes = after
         self.guard.audit.append(
             {
                 "kind": "executed",
@@ -318,12 +363,12 @@ class Diagnostician:
                 "mode06_before": before_mode06,
                 "voltage_before": before.voltage_v,
                 "speed_before": before.speed_kmh,
-                "codes_after": after,
+                "codes_after": after_codes,
                 "result": "cleared" if cleared else "codes_returned",
             }
         )
         self.scan()
-        return ClearResult(cleared=cleared, reasons_ar=reasons, stored_after=after)
+        return ClearResult(cleared=cleared, reasons_ar=reasons, stored_after=after_codes)
 
     def report(self) -> ReportView:
         if self.last_scan is None:
@@ -495,6 +540,8 @@ class Diagnostician:
         vin = client.read_vin()
         stored_codes = client.read_dtcs(0x03)
         pending_codes = client.read_dtcs(0x07)
+        if stored_codes is None or pending_codes is None:
+            raise RuntimeError("قراءة الأكواد ما نجحت، فالمسح متوقف")
         rpm_reading = client.read_pid(0x0C)
         speed_reading = client.read_pid(0x0D)
         voltage_reading = client.read_pid(0x42)
@@ -565,20 +612,20 @@ class Diagnostician:
         code: CodeView,
         pending: set[str],
         mode06: list,
-        rpm: float,
+        rpm: float | None,
         voltage: float,
         voltage_repeat: float,
     ) -> str:
         if code.live_rule == "none":
             return "active"
         if code.live_rule == "voltage":
-            if code.repair_id and code.repair_id not in self.attested:
+            if rpm is None or (code.repair_id and code.repair_id not in self.attested):
                 return "active"
             if voltage_ok(rpm, voltage, voltage_repeat):
                 return "passed"
             return "active"
         if code.live_rule == "charging":
-            if rpm < 400 or not voltage_ok(rpm, voltage, voltage_repeat):
+            if rpm is None or rpm < 400 or not voltage_ok(rpm, voltage, voltage_repeat):
                 return "active"
             return "passed"
         if code.live_rule == "misfire":
