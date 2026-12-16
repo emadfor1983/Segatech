@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SEGATECH AutoMind</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <p class="mark">SEGATECH</p>
+      <h1>AutoMind</h1>
+    </div>
+    <p class="lede">فحص على اللابتوب. القراءة مفتوحة، والكتابة بس بعد ما القراءات تأكد والمالك يوافق على هالعملية وحدها.</p>
+  </header>
+  <p class="standing" id="standing">تحذير ثابت: سيارات الهايبرد والكهرباء، والإيرباغ، وخط البنزين، والأسلاك البرتقالية، للورشة. ما في تجاوز للإيموبلايزر، ولا برمجة مفاتيح، ولا تعديل عداد.</p>
+  <div class="layout">
+    <aside class="bench">
+      <label for="scenario">السيارة</label>
+      <select id="scenario"></select>
+      <label for="symptom">العرض بكلام المالك</label>
+      <textarea id="symptom" rows="3" placeholder="مثلاً: لمبة المحرك ضوّت بعد التعبية"></textarea>
+      <label for="powertrain">نوع السيارة إذا بتعرفه</label>
+      <select id="powertrain">
+        <option value="unknown">غير محدد</option>
+        <option value="ice">بنزين أو ديزل</option>
+        <option value="hybrid">هايبرد</option>
+        <option value="ev">كهرباء</option>
+      </select>
+      <button id="connect" type="button">وصّل</button>
+      <button id="scan" type="button" disabled>افحص</button>
+      <dl class="identity" id="identity" hidden>
+        <dt>رقم الهيكل</dt>
+        <dd id="vin">—</dd>
+        <dt>البوابة</dt>
+        <dd id="gateway">—</dd>
+      </dl>
+    </aside>
+    <main>
+      <nav class="tabs">
+        <button type="button" class="tab active" data-tab="scan">الفحص</button>
+        <button type="button" class="tab" data-tab="repair">الإصلاح</button>
+        <button type="button" class="tab" data-tab="clear">المسح</button>
+        <button type="button" class="tab" data-tab="report">التقرير</button>
+        <button type="button" class="tab" data-tab="audit">السجل</button>
+      </nav>
+      <section id="panel-scan" class="panel"></section>
+      <section id="panel-repair" class="panel" hidden></section>
+      <section id="panel-clear" class="panel" hidden></section>
+      <section id="panel-report" class="panel" hidden></section>
+      <section id="panel-audit" class="panel" hidden></section>
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

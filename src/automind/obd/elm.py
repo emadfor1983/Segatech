@@ -1,0 +1,111 @@
+"""ELM327 client over a string transport.
+
+The same client talks to a serial dongle and to the simulator. python-OBD is
+GPL-2.0, so this layer is ours.
+"""
+
+from __future__ import annotations
+
+from typing import Protocol
+
+from automind.models import MonitorTest, PidReading, ReadinessItem
+from automind.obd.codec import (
+    NegativeResponse,
+    decode_dtc_response,
+    decode_freeze_pid,
+    decode_mode01,
+    decode_mode06,
+    decode_readiness,
+    decode_vin,
+    parse_hex,
+    negative_response,
+)
+
+
+class Transport(Protocol):
+    def transact(self, command: str) -> str: ...
+
+
+class GatewayDenied(Exception):
+    """The car answered a protected service with NRC 0x33."""
+
+
+class ElmClient:
+    def __init__(self, transport: Transport) -> None:
+        self.transport = transport
+        self.trace: list[str] = []
+
+    def initialize(self) -> None:
+        for command in ("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0"):
+            self._ask(command)
+        ident = self._ask("0100")
+        if "41" not in ident.upper():
+            raise ConnectionError("الدونغل ما رجّع استجابة OBD على 0100")
+
+    def read_vin(self) -> str:
+        self.trace.append("read_vin")
+        return decode_vin(self._ask("0902"))
+
+    def read_dtcs(self, mode: int) -> list[str]:
+        label = {0x03: "read_dtcs:stored", 0x07: "read_dtcs:pending", 0x0A: "read_dtcs:permanent"}[mode]
+        self.trace.append(label)
+        raw = self._ask(f"{mode:02X}")
+        payload = parse_hex(raw)
+        denied = negative_response(payload)
+        if denied and denied[1] == 0x33:
+            raise GatewayDenied()
+        return decode_dtc_response(payload, mode)
+
+    def read_pid(self, pid: int) -> PidReading:
+        self.trace.append(f"read_pid:0x{pid:02X}")
+        return decode_mode01(pid, self._ask(f"01{pid:02X}"))
+
+    def read_readiness(self) -> tuple[bool, int, list[ReadinessItem]]:
+        self.trace.append("read_readiness")
+        return decode_readiness(self._ask("0101"))
+
+    def read_freeze_pid(self, pid: int) -> float:
+        self.trace.append(f"read_freeze:0x{pid:02X}")
+        return decode_freeze_pid(pid, self._ask(f"02{pid:02X}00"))
+
+    def read_mode06(self) -> list[MonitorTest]:
+        self.trace.append("read_mode06")
+        try:
+            return decode_mode06(self._ask("06"))
+        except NegativeResponse as exc:
+            if exc.security_denied:
+                raise GatewayDenied() from exc
+            return []
+
+    def probe_gateway(self) -> tuple[str, int | None]:
+        """Read a manufacturer DID. NRC 0x33 means a secure gateway is in the way.
+
+        Any other answer, including 'request out of range', means the ECU
+        itself replied, so this probe did not see a gateway.
+        """
+        self.trace.append("probe_gateway")
+        raw = self._ask("22F190")
+        try:
+            payload = parse_hex(raw)
+        except ValueError:
+            return "unknown", None
+        denied = negative_response(payload)
+        if denied is None:
+            return "open", None
+        _service, nrc = denied
+        if nrc == 0x33:
+            return "present", 0x33
+        return "open", nrc
+
+    def clear_dtcs(self) -> None:
+        self.trace.append("clear_dtcs")
+        raw = self._ask("04")
+        payload = parse_hex(raw)
+        denied = negative_response(payload)
+        if denied and denied[1] == 0x33:
+            raise GatewayDenied()
+        if 0x44 not in payload:
+            raise RuntimeError(f"clear was not acknowledged: {raw}")
+
+    def _ask(self, command: str) -> str:
+        return self.transport.transact(command)
