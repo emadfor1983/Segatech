@@ -291,6 +291,41 @@ def test_missing_rpm_and_permanent_read_block_the_clear(tmp_path):
         agent.challenge_clear()
 
 
+def test_clear_reports_a_missing_reading_instead_of_raising(tmp_path):
+    agent = _agent(tmp_path)
+    agent.connect_scenario("weak_battery")
+    agent.scan()
+    agent.verify("battery_terminals", attested=True)
+    challenge = agent.challenge_clear()
+    original_pid = agent.link.client.read_pid
+
+    def missing_rpm(pid: int):
+        if pid == 0x0C:
+            return None
+        return original_pid(pid)
+
+    agent.link.client.read_pid = missing_rpm
+    result = agent.perform_clear(challenge.token, CLEAR_PHRASE, True)
+    assert result.cleared is False
+    assert any("الدورات" in reason for reason in result.reasons_ar)
+
+
+def test_voltage_repair_ignores_an_unreadable_pending_list(tmp_path):
+    agent = _agent(tmp_path)
+    agent.connect_scenario("weak_battery")
+    agent.scan()
+    original = agent.link.client.read_dtcs
+
+    def drop_pending(mode: int):
+        if mode == 0x07:
+            return None
+        return original(mode)
+
+    agent.link.client.read_dtcs = drop_pending
+    checked = agent.verify("battery_terminals", attested=True)
+    assert checked.status == "passed"
+
+
 def test_unread_pending_codes_do_not_count_as_a_finished_repair(tmp_path):
     agent = _agent(tmp_path)
     agent.connect_scenario("evap_cap")

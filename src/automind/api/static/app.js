@@ -351,6 +351,9 @@ async function doClear(phrase, accepted) {
     renderClear();
     const message = result.cleared ? "تم المسح. إذا العطل لسا موجود اللمبة بترجع." : result.reasons_ar.join(" ");
     $("panel-clear").appendChild(el("p", result.cleared ? "ok" : "warn", message));
+  } catch (error) {
+    renderClear();
+    $("panel-clear").appendChild(el("p", "warn", error.message));
   } finally {
     $("connect").disabled = false;
     $("scan").disabled = false;

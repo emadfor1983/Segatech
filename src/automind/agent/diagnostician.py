@@ -320,7 +320,10 @@ class Diagnostician:
 
     def perform_clear(self, token: str, phrase: str, accepted: bool) -> ClearResult:
         link = self._require()
-        before = self._fresh_context()
+        try:
+            before = self._fresh_context()
+        except RuntimeError as exc:
+            return ClearResult(cleared=False, reasons_ar=[str(exc)], stored_after=[])
         before_codes = list(before.codes)
         before_mode06 = [test.model_dump() for test in link.client.read_mode06()] if self.last_scan else []
         decision = self.guard.consume_clear(token, phrase, accepted, before)
@@ -656,7 +659,8 @@ class Diagnostician:
         scan = self.last_scan
         if scan is None:
             return VerificationView(repair_id=repair_id, status="failed", detail_ar="ما في قراءة.", attested=True)
-        if not self.pending_readable:
+        pending_needed = repair_id in {"evap_cap", "fuse", "relay", "connector"}
+        if pending_needed and not self.pending_readable:
             return VerificationView(
                 repair_id=repair_id,
                 status="failed",
