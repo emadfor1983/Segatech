@@ -257,6 +257,58 @@ def test_unreadable_confirmation_is_not_a_successful_clear(tmp_path):
     result = agent.perform_clear(challenge.token, CLEAR_PHRASE, True)
     assert result.cleared is False
     assert any("ما نجحت" in reason for reason in result.reasons_ar)
+    record = next(row for row in agent.guard.audit.records() if row["kind"] == "executed")
+    assert record["result"] == "unconfirmed"
+    assert record["codes_after"] is None
+
+
+def test_missing_rpm_and_permanent_read_block_the_clear(tmp_path):
+    agent = _agent(tmp_path)
+    agent.connect_scenario("weak_battery")
+    agent.scan()
+    agent.verify("battery_terminals", attested=True)
+    original_pid = agent.link.client.read_pid
+
+    def missing_rpm(pid: int):
+        if pid == 0x0C:
+            return None
+        return original_pid(pid)
+
+    agent.link.client.read_pid = missing_rpm
+    with pytest.raises(RuntimeError, match="الدورات"):
+        agent.challenge_clear()
+
+    agent.link.client.read_pid = original_pid
+    original_dtc = agent.link.client.read_dtcs
+
+    def missing_permanent(mode: int):
+        if mode == 0x0A:
+            return None
+        return original_dtc(mode)
+
+    agent.link.client.read_dtcs = missing_permanent
+    with pytest.raises(RuntimeError, match="الأكواد"):
+        agent.challenge_clear()
+
+
+def test_unread_pending_codes_do_not_count_as_a_finished_repair(tmp_path):
+    agent = _agent(tmp_path)
+    agent.connect_scenario("evap_cap")
+    agent.scan()
+    original = agent.link.client.read_dtcs
+    seen = {"pending": 0}
+
+    def drop_later_pending(mode: int):
+        if mode == 0x07:
+            seen["pending"] += 1
+            if seen["pending"] > 0:
+                return None
+        return original(mode)
+
+    agent.link.client.read_dtcs = drop_later_pending
+    checked = agent.verify("evap_cap", attested=True)
+    assert checked.status == "failed"
+    assert "معلّق" in checked.detail_ar
 
 
 def test_unknown_protocol_reply_keeps_the_can_layout():

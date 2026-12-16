@@ -102,6 +102,7 @@ class Diagnostician:
         self.attested: set[str] = set()
         self.verifications: list[VerificationView] = []
         self.last_scan: ScanView | None = None
+        self.pending_readable = True
 
     def connect_scenario(self, name: str) -> None:
         ecu = load_scenario(name)
@@ -139,6 +140,7 @@ class Diagnostician:
             unread.append("المعلّقة")
         if permanent_raw is None:
             unread.append("الدائمة")
+        self.pending_readable = pending_raw is not None
         stored = [self._known(code) for code in stored_codes]
         pending = [self._known(code) for code in pending_codes]
         permanent = [self._known(code) for code in permanent_codes]
@@ -343,15 +345,18 @@ class Diagnostician:
             )
         after = link.client.read_dtcs(0x03)
         if after is None:
-            still_there = list(before_codes)
             cleared = False
             reasons = ["المسح انبعت، بس قراءة الأكواد بعده ما نجحت. ما بنعتبره ناجح."]
             after_codes = list(before_codes)
+            audit_after = None
+            audit_result = "unconfirmed"
         else:
             still_there = [code for code in before_codes if code in after]
             cleared = not still_there
             reasons = [f"السيارة قبلت المسح، بس هالأكواد رجعت: {'، '.join(still_there)}"] if still_there else []
             after_codes = after
+            audit_after = after
+            audit_result = "cleared" if cleared else "codes_returned"
         self.guard.audit.append(
             {
                 "kind": "executed",
@@ -363,8 +368,8 @@ class Diagnostician:
                 "mode06_before": before_mode06,
                 "voltage_before": before.voltage_v,
                 "speed_before": before.speed_kmh,
-                "codes_after": after_codes,
-                "result": "cleared" if cleared else "codes_returned",
+                "codes_after": audit_after,
+                "result": audit_result,
             }
         )
         self.scan()
@@ -540,16 +545,19 @@ class Diagnostician:
         vin = client.read_vin()
         stored_codes = client.read_dtcs(0x03)
         pending_codes = client.read_dtcs(0x07)
-        if stored_codes is None or pending_codes is None:
+        permanent_codes = client.read_dtcs(0x0A)
+        if stored_codes is None or pending_codes is None or permanent_codes is None:
             raise RuntimeError("قراءة الأكواد ما نجحت، فالمسح متوقف")
         rpm_reading = client.read_pid(0x0C)
         speed_reading = client.read_pid(0x0D)
         voltage_reading = client.read_pid(0x42)
         voltage_again = client.read_pid(0x42)
-        rpm = 0.0 if rpm_reading is None else rpm_reading.value
-        speed = 999.0 if speed_reading is None else speed_reading.value
-        voltage = 0.0 if voltage_reading is None else voltage_reading.value
-        voltage_repeat = 0.0 if voltage_again is None else voltage_again.value
+        if None in (rpm_reading, speed_reading, voltage_reading, voltage_again):
+            raise RuntimeError("الجهد أو الدورات أو السرعة ما انقرت، فالمسح متوقف")
+        rpm = rpm_reading.value
+        speed = speed_reading.value
+        voltage = voltage_reading.value
+        voltage_repeat = voltage_again.value
         mode06 = client.read_mode06()
         gateway_state, _nrc = client.probe_gateway()
         stored = [self._with_misfire_severity(self._known(code), mode06) for code in stored_codes]
@@ -648,6 +656,13 @@ class Diagnostician:
         scan = self.last_scan
         if scan is None:
             return VerificationView(repair_id=repair_id, status="failed", detail_ar="ما في قراءة.", attested=True)
+        if not self.pending_readable:
+            return VerificationView(
+                repair_id=repair_id,
+                status="failed",
+                detail_ar="قراءة الأكواد المعلّقة ما نجحت، فما بنقدر نتحقق إن العطل زال.",
+                attested=True,
+            )
         pending_hit = [item.code for item in scan.pending if item.repair_id == repair_id]
         if repair_id == "battery_terminals":
             volts = _voltages(scan.pids)
