@@ -5,7 +5,9 @@ from automind.guard.policy import CLEAR_PHRASE
 
 
 def _client(tmp_path):
-    return TestClient(create_app(tmp_path))
+    client = TestClient(create_app(tmp_path))
+    assert client.get("/").status_code == 200
+    return client
 
 
 def test_browser_session_for_a_gas_cap(tmp_path):
@@ -45,3 +47,13 @@ def test_browser_session_for_a_gas_cap(tmp_path):
     page = client.get("/")
     assert page.status_code == 200
     assert "AutoMind" in page.text
+
+
+def test_clear_is_bound_to_the_local_page(tmp_path):
+    stranger = TestClient(create_app(tmp_path))
+    denied = stranger.post("/api/session", json={"scenario": "healthy"})
+    assert denied.status_code == 403
+    owner = _client(tmp_path)
+    assert owner.post("/api/session", json={"scenario": "healthy"}).status_code == 200
+    wrong_host = owner.post("/api/session", headers={"host": "evil.example"}, json={"scenario": "healthy"})
+    assert wrong_host.status_code == 403

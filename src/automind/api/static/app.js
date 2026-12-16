@@ -51,6 +51,10 @@ async function loadScenarios() {
 }
 
 async function connect() {
+  if ($("connect").disabled) return;
+  $("connect").disabled = true;
+  $("scan").disabled = true;
+  try {
   await api("/api/session/symptom", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -71,9 +75,16 @@ async function connect() {
   state.verifications = [];
   state.challenge = null;
   $("panel-scan").replaceChildren(el("p", null, "متصلة. اضغط افحص."));
+  } finally {
+    $("connect").disabled = false;
+  }
 }
 
 async function scan() {
+  if ($("scan").disabled) return;
+  $("connect").disabled = true;
+  $("scan").disabled = true;
+  try {
   await api("/api/session/symptom", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -89,6 +100,10 @@ async function scan() {
   state.verifications = session.verifications;
   renderScan();
   show("scan");
+  } finally {
+    $("connect").disabled = false;
+    $("scan").disabled = false;
+  }
 }
 
 function renderScan() {
@@ -110,13 +125,14 @@ function renderScan() {
   panel.appendChild(stamp);
 
   const codes = scan.stored.length ? scan.stored : [];
-  if (!codes.length && !scan.pending.length) {
-    panel.appendChild(el("p", "ok", "ما في كود مخزّن ولا معلّق."));
+  if (!codes.length && !scan.pending.length && !(scan.permanent || []).length) {
+    panel.appendChild(el("p", "ok", "ما في كود مخزّن ولا معلّق ولا دائم."));
   }
   codes.forEach((code) => panel.appendChild(codeCard(code, "مخزّن")));
   scan.pending.forEach((code) => {
     if (!codes.some((item) => item.code === code.code)) panel.appendChild(codeCard(code, "معلّق"));
   });
+  (scan.permanent || []).forEach((code) => panel.appendChild(codeCard(code, "دائم")));
 
   const live = el("div", "card");
   live.appendChild(el("h2", null, "قراءات طلبها الوكيل"));
@@ -238,16 +254,23 @@ async function renderRepair() {
 }
 
 async function verifyRepair(repairId, attested) {
-  const view = await api(`/api/session/repairs/${repairId}/verify`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ attested }),
-  });
-  const session = await api("/api/session");
-  state.scan = session.scan;
-  state.verifications = session.verifications;
-  renderScan();
-  await renderRepair();
+  $("connect").disabled = true;
+  $("scan").disabled = true;
+  try {
+    await api(`/api/session/repairs/${repairId}/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ attested }),
+    });
+    const session = await api("/api/session");
+    state.scan = session.scan;
+    state.verifications = session.verifications;
+    renderScan();
+    await renderRepair();
+  } finally {
+    $("connect").disabled = false;
+    $("scan").disabled = false;
+  }
 }
 
 function renderClear() {
@@ -292,31 +315,42 @@ function renderClear() {
 }
 
 async function prepareClear() {
+  $("connect").disabled = true;
+  $("scan").disabled = true;
   try {
     state.challenge = await api("/api/session/clear/challenge", { method: "POST" });
+    renderClear();
   } catch (error) {
     state.challenge = null;
     renderClear();
     $("panel-clear").appendChild(el("p", "warn", error.message));
-    return;
+  } finally {
+    $("connect").disabled = false;
+    $("scan").disabled = state.scan === null;
   }
-  renderClear();
 }
 
 async function doClear(phrase, accepted) {
-  const result = await api("/api/session/clear", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: state.challenge.token, phrase, accepted }),
-  });
-  state.challenge = null;
-  const session = await api("/api/session");
-  state.scan = session.scan;
-  state.verifications = session.verifications;
-  renderScan();
-  renderClear();
-  const message = result.cleared ? "تم المسح. إذا العطل لسا موجود اللمبة بترجع." : result.reasons_ar.join(" ");
-  $("panel-clear").appendChild(el("p", result.cleared ? "ok" : "warn", message));
+  $("connect").disabled = true;
+  $("scan").disabled = true;
+  try {
+    const result = await api("/api/session/clear", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: state.challenge.token, phrase, accepted }),
+    });
+    state.challenge = null;
+    const session = await api("/api/session");
+    state.scan = session.scan;
+    state.verifications = session.verifications;
+    renderScan();
+    renderClear();
+    const message = result.cleared ? "تم المسح. إذا العطل لسا موجود اللمبة بترجع." : result.reasons_ar.join(" ");
+    $("panel-clear").appendChild(el("p", result.cleared ? "ok" : "warn", message));
+  } finally {
+    $("connect").disabled = false;
+    $("scan").disabled = false;
+  }
 }
 
 async function loadReport() {

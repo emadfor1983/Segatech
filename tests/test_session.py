@@ -1,9 +1,10 @@
 import pytest
 
-from automind.agent.diagnostician import Diagnostician
+from automind.agent.diagnostician import Diagnostician, VehicleLink
 from automind.guard.audit import AuditLog
 from automind.guard.policy import CLEAR_PHRASE, Guard
 from automind.knowledge.dtc_db import DEFAULT_CSV, DtcDb
+from automind.obd.codec import encode_dtc_response, encode_mode01, encode_vin
 from automind.obd.elm import ElmClient, GatewayDenied
 from automind.obd.simulator import SimTransport, load_scenario
 
@@ -25,6 +26,7 @@ def test_evap_session_verifies_then_clears_with_confirmation(tmp_path):
     assert scan.gateway.state == "open"
     assert scan.clear_ready is False
     assert any(action.repair_id == "evap_cap" for action in scan.actions)
+    assert not any(action.repair_id == "bulb" for action in scan.actions)
 
     early = agent.challenge_clear()
     assert early.allowed is False
@@ -97,7 +99,7 @@ def test_fuse_fix_and_battery_and_fuel_smell_and_hybrid(tmp_path):
     assert agent.last_scan.insights[0].level == "ok"
 
     agent.connect_scenario("evap_cap")
-    agent.symptom = "في ريحة بنزين قوية"
+    agent.symptom = "في ريحة البنزين قوية"
     smelled = agent.scan()
     assert not any(action.repair_id == "evap_cap" for action in smelled.actions)
     assert any(action.kind == "refer_workshop" for action in smelled.actions)
@@ -146,6 +148,101 @@ def test_misfire_clear_needs_a_quiet_monitor_and_no_pending_code(tmp_path):
     pending = agent.scan()
     assert pending.pending[0].code == "P0301"
     assert pending.clear_ready is False
+
+
+def test_overvoltage_clear_needs_the_engine_running(tmp_path):
+    agent = _agent(tmp_path)
+    agent.connect_scenario("healthy")
+    ecu = agent.link.transport.ecu
+    ecu.stored = ["P0563"]
+    ecu.rpm = 0
+    ecu.voltage_v = 12.6
+    assert agent.scan().clear_ready is False
+    ecu.rpm = 900
+    ecu.voltage_v = 14.1
+    assert agent.scan().clear_ready is True
+    ecu.voltage_v = 15.4
+    assert agent.scan().clear_ready is False
+
+
+def test_clear_rereads_the_vin_and_codes_that_return(tmp_path):
+    agent = _agent(tmp_path)
+    agent.connect_scenario("misfire_fixed")
+    agent.scan()
+    challenge = agent.challenge_clear()
+    agent.link.transport.ecu.vin = "KMHCT41DA1U000999"
+    swapped = agent.perform_clear(challenge.token, CLEAR_PHRASE, True)
+    assert swapped.cleared is False
+    assert any("هيكل" in reason for reason in swapped.reasons_ar)
+
+    agent.connect_scenario("misfire_fixed")
+    agent.scan()
+    challenge = agent.challenge_clear()
+    agent.link.transport.ecu.codes_return_after_clear = ["P0301"]
+    returned = agent.perform_clear(challenge.token, CLEAR_PHRASE, True)
+    assert returned.cleared is False
+    assert "P0301" in returned.stored_after
+
+
+def test_missing_optional_replies_do_not_abort_the_scan(tmp_path):
+    class Scripted:
+        def transact(self, command: str) -> str:
+            key = command.strip().upper().replace(" ", "")
+            if key == "ATZ":
+                return "ELM327 v1.5"
+            if key == "0100":
+                return "4100FFFFFFFF"
+            if key == "ATDP":
+                return "ISO 15765-4 (CAN 11/500)"
+            if key.startswith("AT"):
+                return "OK"
+            if key == "0902":
+                return encode_vin("KMHCT41DA1U000001")
+            if key == "03":
+                return encode_dtc_response(0x03, ["P0420"])
+            if key == "010C":
+                return encode_mode01(0x0C, 0)
+            if key == "010D":
+                return encode_mode01(0x0D, 0)
+            if key == "0105":
+                return encode_mode01(0x05, 80)
+            if key == "0142":
+                return encode_mode01(0x42, 12.6)
+            if key == "0104":
+                return encode_mode01(0x04, 20)
+            if key == "0101":
+                return "410100000000"
+            if key == "22F190":
+                return "7F2231"
+            return "NO DATA"
+
+    agent = _agent(tmp_path)
+    link = VehicleLink(Scripted(), "ice", None)
+    agent._open(link, None)
+    scan = agent.scan()
+    assert [code.code for code in scan.stored] == ["P0420"]
+    assert scan.pending == []
+    assert scan.mode06 == []
+    assert scan.freeze == []
+
+
+def test_corrupt_history_does_not_block_the_next_scan(tmp_path):
+    agent = _agent(tmp_path)
+    agent.connect_scenario("healthy")
+    agent.scan()
+    history = next((tmp_path / "vehicles").glob("*.json"))
+    history.write_text("{not-json", encoding="utf-8")
+    agent.scan()
+    assert history.is_file()
+
+
+def test_reconnect_closes_the_previous_transport(tmp_path):
+    agent = _agent(tmp_path)
+    agent.connect_scenario("healthy")
+    closed: list[bool] = []
+    agent.link.transport.close = lambda: closed.append(True)
+    agent.connect_scenario("evap_cap")
+    assert closed == [True]
 
 
 def test_dtc_table_loads_with_the_package():

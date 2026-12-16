@@ -26,8 +26,8 @@ class SerialTransport:
             if raw == b">":
                 break
         text = "".join(chars)
-        if not text:
-            raise TimeoutError("الدونغل ما رد")
+        if ">" not in text:
+            raise TimeoutError("رد الدونغل انقطع قبل نهاية الرسالة")
         return text
 
     def close(self) -> None:

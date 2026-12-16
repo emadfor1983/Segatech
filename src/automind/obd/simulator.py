@@ -39,6 +39,7 @@ class Ecu:
     # repair id -> fault codes that leave pending/active when the repair works.
     # An empty list means the repair was tried and the fault stayed.
     repair_fixes: dict[str, list[str]] = field(default_factory=dict)
+    codes_return_after_clear: list[str] = field(default_factory=list)
     voltage_reads: int = 0
 
     @property
@@ -87,7 +88,7 @@ class Ecu:
             self.crank_min_v = 10.8
 
     def clear(self) -> None:
-        self.stored = []
+        self.stored = list(self.codes_return_after_clear)
         self.pending = []
         self.monitors_incomplete.add("أبخرة الوقود")
 
@@ -100,6 +101,8 @@ class SimTransport:
 
     def transact(self, command: str) -> str:
         cmd = command.strip().upper().replace(" ", "")
+        if cmd == "ATDP":
+            return "ISO 15765-4 (CAN 11/500)"
         if cmd.startswith("AT"):
             return "ELM327 v1.5" if cmd == "ATZ" else "OK"
         if cmd == "0100":

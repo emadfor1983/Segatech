@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import secrets
+import threading
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -62,9 +64,14 @@ class ClearIn(BaseModel):
     accepted: bool = False
 
 
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
+
+
 class SessionBox:
     def __init__(self, data_dir: Path, license_mode: LicenseMode) -> None:
         self.data_dir = data_dir
+        self.lock = threading.Lock()
+        self.operator_secret = secrets.token_urlsafe(32)
         self.audit = AuditLog(data_dir / "audit.jsonl")
         self.agent = Diagnostician(DtcDb(mode=license_mode), Guard(self.audit), data_dir)
 
@@ -74,16 +81,40 @@ def create_app(data_dir: Path, license_mode: LicenseMode = "internal") -> FastAP
     data_dir.mkdir(parents=True, exist_ok=True)
     app.state.box = SessionBox(data_dir, license_mode)
 
+    @app.middleware("http")
+    async def operator_gate(request: Request, call_next):
+        if request.url.path.startswith("/api"):
+            host = request.headers.get("host", "").rsplit(":", 1)[0].strip("[]")
+            if host not in _LOCAL_HOSTS:
+                return JSONResponse({"detail": "الخدمة للابتوب المحلي فقط"}, status_code=403)
+            if request.cookies.get("automind_session") != app.state.box.operator_secret:
+                return JSONResponse({"detail": "الجلسة مو مربوطة بهالصفحة"}, status_code=403)
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static"):
+            response.set_cookie(
+                "automind_session",
+                app.state.box.operator_secret,
+                httponly=True,
+                samesite="strict",
+                path="/",
+            )
+        return response
+
     @app.get("/")
     def index() -> FileResponse:
         return FileResponse(STATIC / "index.html")
 
     @app.get("/api/scenarios")
     def scenarios() -> list[dict[str, str]]:
-        return [{"id": name, "title_ar": SCENARIOS[name]} for name in scenario_names()]
+        with app.state.box.lock:
+            return [{"id": name, "title_ar": SCENARIOS[name]} for name in scenario_names()]
 
     @app.post("/api/session")
     def connect(body: ConnectIn) -> dict[str, object]:
+        with app.state.box.lock:
+            return _connect(body)
+
+    def _connect(body: ConnectIn) -> dict[str, object]:
         agent = _agent(app)
         try:
             if body.port:
@@ -100,32 +131,36 @@ def create_app(data_dir: Path, license_mode: LicenseMode = "internal") -> FastAP
 
     @app.post("/api/session/symptom")
     def set_symptom(body: SymptomIn) -> dict[str, str]:
-        _agent(app).symptom = body.text
-        return {"symptom": body.text}
+        with app.state.box.lock:
+            _agent(app).symptom = body.text
+            return {"symptom": body.text}
 
     @app.post("/api/session/powertrain")
     def set_powertrain(body: PowertrainIn) -> dict[str, str]:
-        _agent(app).powertrain_override = body.value
-        return {"powertrain": body.value}
+        with app.state.box.lock:
+            _agent(app).powertrain_override = body.value
+            return {"powertrain": body.value}
 
     @app.post("/api/session/scan")
     def scan():
-        try:
-            return _agent(app).scan()
-        except RuntimeError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with app.state.box.lock:
+            try:
+                return _agent(app).scan()
+            except RuntimeError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/session")
     def session() -> dict[str, object]:
-        agent = _agent(app)
-        return {
+        with app.state.box.lock:
+            agent = _agent(app)
+            return {
             "connected": agent.link is not None,
             "scenario": agent.scenario,
             "symptom": agent.symptom,
             "powertrain_override": agent.powertrain_override,
             "scan": agent.last_scan,
             "verifications": agent.verifications,
-        }
+            }
 
     @app.get("/api/repairs/{repair_id}")
     def repair(repair_id: str):
@@ -136,15 +171,20 @@ def create_app(data_dir: Path, license_mode: LicenseMode = "internal") -> FastAP
 
     @app.post("/api/session/repairs/{repair_id}/verify", response_model=VerificationView)
     def verify(repair_id: str, body: VerifyIn) -> VerificationView:
-        try:
-            return _agent(app).verify(repair_id, body.attested)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="إجراء غير معروف") from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with app.state.box.lock:
+            try:
+                return _agent(app).verify(repair_id, body.attested)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail="إجراء غير معروف") from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/session/clear/challenge")
     def challenge():
+        with app.state.box.lock:
+            return _challenge()
+
+    def _challenge():
         try:
             result = _agent(app).challenge_clear()
         except RuntimeError as exc:
@@ -155,23 +195,26 @@ def create_app(data_dir: Path, license_mode: LicenseMode = "internal") -> FastAP
 
     @app.post("/api/session/clear", response_model=ClearResult)
     def clear(body: ClearIn) -> ClearResult:
-        try:
-            return _agent(app).perform_clear(body.token, body.phrase, body.accepted)
-        except RuntimeError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with app.state.box.lock:
+            try:
+                return _agent(app).perform_clear(body.token, body.phrase, body.accepted)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/session/report")
     def report():
-        try:
-            return _agent(app).report()
-        except RuntimeError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with app.state.box.lock:
+            try:
+                return _agent(app).report()
+            except RuntimeError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/audit")
     def audit() -> dict[str, object]:
-        log = app.state.box.audit
-        ok, detail = log.verify()
-        return {"ok": ok, "detail_ar": detail, "records": log.records()}
+        with app.state.box.lock:
+            log = app.state.box.audit
+            ok, detail = log.verify()
+            return {"ok": ok, "detail_ar": detail, "records": log.records()}
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

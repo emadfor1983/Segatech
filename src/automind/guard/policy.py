@@ -135,7 +135,6 @@ class Guard:
                 "operation": Operation.CLEAR_DTCS,
                 "vin": ctx.vin,
                 "codes": list(ctx.codes),
-                "token": challenge.token,
             }
         )
         return challenge

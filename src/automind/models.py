@@ -7,7 +7,7 @@ Severity = Literal["drive", "caution", "stop"]
 GatewayState = Literal["open", "present", "unknown"]
 Powertrain = Literal["ice", "hybrid", "ev", "unknown"]
 VerificationStatus = Literal["none", "passed", "provisional", "failed"]
-LiveRule = Literal["none", "voltage", "misfire", "circuit", "owner"]
+LiveRule = Literal["none", "voltage", "charging", "misfire", "circuit", "owner"]
 
 
 class Operation:

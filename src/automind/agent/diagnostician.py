@@ -40,13 +40,28 @@ STANDING_WARNING = (
     "ما في تجاوز للإيموبلايزر، ولا برمجة مفاتيح، ولا تعديل عداد."
 )
 
-_FUEL_WORDS = ("ريحة بنزين", "ريحه بنزين", "تسريب بنزين", "خط البنزين", "خط الوقود")
+_FUEL_WORDS = (
+    "ريحة بنزين",
+    "ريحة البنزين",
+    "ريحه بنزين",
+    "ريحه البنزين",
+    "تسريب بنزين",
+    "تسريب البنزين",
+    "تسرب بنزين",
+    "تسرب البنزين",
+    "خط البنزين",
+    "خط الوقود",
+)
 _AIRBAG_WORDS = ("ايرباغ", "إيرباغ", "وسادة", "برتقالي")
 _HYBRID_WORDS = ("هايبرد", "هجين")
+_CHECK_ENGINE_LIGHT = ("لمبة المحرك", "لمبه المحرك", "لمبة التشيك", "لمبة الفحص")
 
 _HINTS = (
-    ("لمبة", "bulb"),
-    ("لمبه", "bulb"),
+    ("لمبة الفرامل", "bulb"),
+    ("لمبة خلف", "bulb"),
+    ("لمبه خلف", "bulb"),
+    ("لمبة الضو", "bulb"),
+    ("لمبة النور", "bulb"),
     ("فيوز", "fuse"),
     ("ريليه", "relay"),
     ("ريلي", "relay"),
@@ -91,13 +106,20 @@ class Diagnostician:
     def connect_scenario(self, name: str) -> None:
         ecu = load_scenario(name)
         link = VehicleLink(SimTransport(ecu), _powertrain(ecu.powertrain), ecu.crank_min_v)
-        link.client.initialize()
-        self._adopt(link, name)
+        self._open(link, name)
 
     def connect_serial(self, port: str, baud: int = 38400) -> None:
-        link = VehicleLink(SerialTransport(port, baud), "unknown", None)
+        transport = SerialTransport(port, baud)
+        link = VehicleLink(transport, "unknown", None)
+        try:
+            self._open(link, None)
+        except Exception:
+            transport.close()
+            raise
+
+    def _open(self, link: VehicleLink, scenario: str | None) -> None:
         link.client.initialize()
-        self._adopt(link, None)
+        self._adopt(link, scenario)
 
     def scan(self) -> ScanView:
         link = self._require()
@@ -125,10 +147,17 @@ class Diagnostician:
             pid_list.append(0x0F)
             client.trace.append("plan_pid:0x0F:cooling")
 
-        readings = [client.read_pid(pid) for pid in pid_list]
-        readings.append(client.read_pid(0x42))
+        readings: list[PidReading] = []
+        for pid in pid_list:
+            reading = client.read_pid(pid)
+            if reading is not None:
+                readings.append(reading)
+        repeated_voltage = client.read_pid(0x42)
+        if repeated_voltage is not None:
+            readings.append(repeated_voltage)
         freeze = self._freeze(client, stored_codes)
-        _mil, _count, readiness = client.read_readiness()
+        readiness_result = client.read_readiness()
+        readiness = [] if readiness_result is None else readiness_result[2]
         mode06 = client.read_mode06()
         gateway_state, nrc = client.probe_gateway()
 
@@ -138,8 +167,11 @@ class Diagnostician:
         rpm = _pid(readings, 0x0C)
         speed = _pid(readings, 0x0D)
         volts = _voltages(readings)
+        rpm_value = 0.0 if rpm is None else rpm
+        speed_value = 999.0 if speed is None else speed
+        voltage_value, voltage_repeat = (0.0, 0.0) if volts is None else volts
         insights = [
-            battery_insight(rpm, volts[0], link.crank_min_v, volts[1]),
+            battery_insight(rpm_value, voltage_value, link.crank_min_v, voltage_repeat),
         ]
         misfire = misfire_insight(mode06, [item.code for item in pending])
         if misfire:
@@ -155,17 +187,17 @@ class Diagnostician:
             )
 
         warnings = self._warnings(stored + pending, powertrain)
-        actions = self._actions(stored, pending, powertrain, insights)
+        actions = self._actions(stored, pending, permanent, powertrain, insights)
         gateway = _gateway_view(gateway_state, nrc)
         blockers, ready = self._clear_view(
             stored,
             pending,
             mode06,
             gateway_state,
-            speed,
-            volts[0],
-            volts[1],
-            rpm,
+            speed_value,
+            voltage_value,
+            voltage_repeat,
+            rpm_value,
             vin,
         )
         scan = ScanView(
@@ -272,6 +304,9 @@ class Diagnostician:
                 stored_after=before_codes,
             )
         after = link.client.read_dtcs(0x03)
+        still_there = [code for code in before_codes if code in after]
+        cleared = not still_there
+        reasons = [f"السيارة قبلت المسح، بس هالأكواد رجعت: {'، '.join(still_there)}"] if still_there else []
         self.guard.audit.append(
             {
                 "kind": "executed",
@@ -284,11 +319,11 @@ class Diagnostician:
                 "voltage_before": before.voltage_v,
                 "speed_before": before.speed_kmh,
                 "codes_after": after,
-                "result": "cleared",
+                "result": "cleared" if cleared else "codes_returned",
             }
         )
         self.scan()
-        return ClearResult(cleared=True, reasons_ar=[], stored_after=after)
+        return ClearResult(cleared=cleared, reasons_ar=reasons, stored_after=after)
 
     def report(self) -> ReportView:
         if self.last_scan is None:
@@ -296,6 +331,10 @@ class Diagnostician:
         return build_report(self.last_scan, self.symptom, self.verifications)
 
     def _adopt(self, link: VehicleLink, scenario: str | None) -> None:
+        if self.link is not None:
+            close = getattr(self.link.transport, "close", None)
+            if close:
+                close()
         self.link = link
         self.scenario = scenario
         self.attested.clear()
@@ -323,7 +362,12 @@ class Diagnostician:
         values: dict[str, float] = {}
         for pid in (0x0C, 0x0D, 0x05, 0x04):
             name, unit = PID_NAMES[pid]
-            values[f"{name} ({unit})"] = client.read_freeze_pid(pid)
+            value = client.read_freeze_pid(pid)
+            if value is None:
+                continue
+            values[f"{name} ({unit})"] = value
+        if not values:
+            return []
         return [FreezeFrame(code=stored[0], values=values)]
 
     def _with_misfire_severity(self, code: CodeView, mode06: list) -> CodeView:
@@ -341,7 +385,14 @@ class Diagnostician:
             warnings.append("العرض فيه ريحة أو تسرّب بنزين. خط الوقود للورشة.")
         return warnings
 
-    def _actions(self, stored: list[CodeView], pending: list[CodeView], powertrain: Powertrain, insights: list) -> list[ActionView]:
+    def _actions(
+        self,
+        stored: list[CodeView],
+        pending: list[CodeView],
+        permanent: list[CodeView],
+        powertrain: Powertrain,
+        insights: list,
+    ) -> list[ActionView]:
         actions: list[ActionView] = []
         refusal = diy_blocked(self.symptom, powertrain, "evap_cap")
         airbag = any(code.system == "airbag" or code.blocks_clear for code in stored)
@@ -380,6 +431,8 @@ class Diagnostician:
                 )
         if not (airbag or any(word in self.symptom for word in _AIRBAG_WORDS)):
             for marker, repair_id in _HINTS:
+                if repair_id == "bulb" and any(phrase in self.symptom for phrase in _CHECK_ENGINE_LIGHT):
+                    continue
                 if marker in self.symptom and repair_id not in seen and not _repair_blocked(self.symptom, powertrain, repair_id):
                     guide = get_guide(repair_id)
                     seen.add(repair_id)
@@ -400,12 +453,20 @@ class Diagnostician:
                         detail_ar=insight.detail_ar,
                     )
                 )
-        if not stored and not pending:
+        if not stored and not pending and not permanent:
             actions.append(
                 ActionView(
                     kind="explain",
                     title_ar="القراءة نظيفة",
-                    detail_ar="ما في كود مخزّن ولا معلّق بهاالجلسة.",
+                    detail_ar="ما في كود مخزّن ولا معلّق ولا دائم بهاالجلسة.",
+                )
+            )
+        elif permanent and not stored and not pending:
+            actions.append(
+                ActionView(
+                    kind="explain",
+                    title_ar="أكواد دائمة",
+                    detail_ar="Mode 04 ما بيمحي الأكواد الدائمة. هي بتضل لين ما يكتمل مراقب العطل.",
                 )
             )
         return actions
@@ -431,17 +492,22 @@ class Diagnostician:
         if self.last_scan is None:
             raise RuntimeError("اعمل فحص قبل المسح")
         client = link.client
+        vin = client.read_vin()
         stored_codes = client.read_dtcs(0x03)
         pending_codes = client.read_dtcs(0x07)
-        rpm = client.read_pid(0x0C).value
-        speed = client.read_pid(0x0D).value
-        voltage = client.read_pid(0x42).value
-        voltage_repeat = client.read_pid(0x42).value
+        rpm_reading = client.read_pid(0x0C)
+        speed_reading = client.read_pid(0x0D)
+        voltage_reading = client.read_pid(0x42)
+        voltage_again = client.read_pid(0x42)
+        rpm = 0.0 if rpm_reading is None else rpm_reading.value
+        speed = 999.0 if speed_reading is None else speed_reading.value
+        voltage = 0.0 if voltage_reading is None else voltage_reading.value
+        voltage_repeat = 0.0 if voltage_again is None else voltage_again.value
         mode06 = client.read_mode06()
         gateway_state, _nrc = client.probe_gateway()
         stored = [self._with_misfire_severity(self._known(code), mode06) for code in stored_codes]
         pending = [self._known(code) for code in pending_codes]
-        return self._context(stored, pending, mode06, gateway_state, speed, voltage, voltage_repeat, rpm, self.last_scan.vin)
+        return self._context(stored, pending, mode06, gateway_state, speed, voltage, voltage_repeat, rpm, vin)
 
     def _context(
         self,
@@ -511,6 +577,10 @@ class Diagnostician:
             if voltage_ok(rpm, voltage, voltage_repeat):
                 return "passed"
             return "active"
+        if code.live_rule == "charging":
+            if rpm < 400 or not voltage_ok(rpm, voltage, voltage_repeat):
+                return "active"
+            return "passed"
         if code.live_rule == "misfire":
             if code.code in pending or not misfire_confirmed_quiet(mode06, code.code):
                 return "active"
@@ -535,7 +605,7 @@ class Diagnostician:
         if repair_id == "battery_terminals":
             volts = _voltages(scan.pids)
             rpm = _pid(scan.pids, 0x0C)
-            if voltage_ok(rpm, volts[0], volts[1]):
+            if volts is not None and rpm is not None and voltage_ok(rpm, volts[0], volts[1]):
                 return VerificationView(
                     repair_id=repair_id,
                     status="passed",
@@ -617,17 +687,17 @@ def _repair_blocked(symptom: str, powertrain: Powertrain, repair_id: str) -> boo
     return diy_blocked(symptom, powertrain, repair_id) is not None
 
 
-def _pid(readings: list[PidReading], pid: int) -> float:
+def _pid(readings: list[PidReading], pid: int) -> float | None:
     for reading in readings:
         if reading.pid == pid:
             return reading.value
-    raise RuntimeError(f"PID {pid:02X} ما انقرا")
+    return None
 
 
-def _voltages(readings: list[PidReading]) -> tuple[float, float]:
+def _voltages(readings: list[PidReading]) -> tuple[float, float] | None:
     found = [reading.value for reading in readings if reading.pid == 0x42]
     if len(found) < 2:
-        raise RuntimeError("قراءتين للجهد مطلوبين")
+        return None
     return found[0], found[1]
 
 

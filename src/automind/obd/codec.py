@@ -41,6 +41,13 @@ MISFIRE_MIDS = {0xA2 + offset: offset + 1 for offset in range(8)}
 MISFIRE_TIDS = {0x0B: "متوسط اختلال آخر 10 دورات", 0x0C: "اختلال الدورة الحالية"}
 
 
+def is_no_data(response: str) -> bool:
+    text = response.upper().replace("SEARCHING...", "")
+    text = text.replace(">", " ").replace("\r", " ").replace("\n", " ")
+    compact = " ".join(text.split())
+    return compact in {"", "NO DATA", "?"}
+
+
 def clean_elm(response: str) -> str:
     text = response.upper()
     text = text.replace("SEARCHING...", "")
@@ -90,24 +97,58 @@ def decode_dtc(pair: bytes) -> str | None:
     return f"{system}{digit2}{digit3:X}{digit4:X}{digit5:X}"
 
 
-def encode_dtc_response(mode: int, codes: list[str]) -> str:
+def encode_dtc_response(mode: int, codes: list[str], *, can: bool = True) -> str:
+    """CAN replies put a DTC count after the service byte. Older protocols use 6-byte groups."""
     body = bytearray((0x40 + mode,))
-    for code in codes:
-        body += encode_dtc(code)
+    if can:
+        body.append(len(codes))
+        for code in codes:
+            body += encode_dtc(code)
+    else:
+        for code in codes:
+            body += encode_dtc(code)
+        data_len = len(body) - 1
+        body += b"\x00" * ((-data_len) % 6)
     return body.hex().upper()
 
 
-def decode_dtc_response(payload: bytes, mode: int) -> list[str]:
-    expected = 0x40 + mode
-    start = payload.find(bytes((expected,)))
-    if start < 0:
-        raise ValueError(f"mode {mode:02X} response missing")
-    data = payload[start + 1 :]
+def decode_dtc_response(payload: bytes, mode: int, *, can: bool = True) -> list[str]:
+    """Split a reply into one frame per module, then decode that frame.
+
+    On CAN the byte after 0x43/0x47/0x4A is the DTC count, not the first code.
+    A second module starts a new frame instead of being read as more code bytes.
+    """
+    service = 0x40 + mode
     codes: list[str] = []
-    for index in range(0, len(data) - 1, 2):
-        code = decode_dtc(data[index : index + 2])
-        if code:
-            codes.append(code)
+    index = 0
+    found = False
+    while index < len(payload):
+        if payload[index] != service:
+            index += 1
+            continue
+        found = True
+        index += 1
+        if can:
+            if index >= len(payload):
+                break
+            count = payload[index]
+            index += 1
+            for _ in range(count):
+                if index + 2 > len(payload):
+                    break
+                code = decode_dtc(payload[index : index + 2])
+                index += 2
+                if code:
+                    codes.append(code)
+        else:
+            data = payload[index : index + 6]
+            index += len(data)
+            for pair_at in range(0, len(data) - 1, 2):
+                code = decode_dtc(data[pair_at : pair_at + 2])
+                if code:
+                    codes.append(code)
+    if not found:
+        raise ValueError(f"mode {mode:02X} response missing")
     return codes
 
 
@@ -214,12 +255,37 @@ def decode_readiness(response: str) -> tuple[bool, int, list[ReadinessItem]]:
 
 
 def encode_mode06(tests: list[tuple[int, int, int, int]]) -> str:
-    body = bytearray()
+    """ISO 15765 Mode 06: one 0x46, then 9-byte tests.
+
+    MID, TID, unit/scaling, test value, minimum, maximum. The limit we keep
+    is the maximum. UASID 0x01 is raw unsigned.
+    """
+    body = bytearray((0x46,))
     for mid, tid, value, limit in tests:
-        body += bytes((0x46, mid, tid, (value >> 8) & 0xFF, value & 0xFF, (limit >> 8) & 0xFF, limit & 0xFF))
-    if not body:
-        body += bytes((0x46,))
+        body += bytes(
+            (
+                mid,
+                tid,
+                0x01,
+                (value >> 8) & 0xFF,
+                value & 0xFF,
+                0x00,
+                0x00,
+                (limit >> 8) & 0xFF,
+                limit & 0xFF,
+            )
+        )
     return body.hex().upper()
+
+
+def _monitor_test(mid: int, tid: int, value: int, limit: int) -> MonitorTest:
+    cylinder = MISFIRE_MIDS.get(mid)
+    tid_name = MISFIRE_TIDS.get(tid, f"TID {tid:02X}")
+    if cylinder:
+        name = f"الأسطوانة {cylinder}: {tid_name}"
+    else:
+        name = f"MID {mid:02X} {tid_name}"
+    return MonitorTest(mid=mid, tid=tid, value=value, limit=limit, cylinder=cylinder, name_ar=name)
 
 
 def decode_mode06(response: str) -> list[MonitorTest]:
@@ -228,24 +294,18 @@ def decode_mode06(response: str) -> list[MonitorTest]:
     if denied:
         service, nrc = denied
         raise NegativeResponse(service, nrc)
+    if not payload or payload[0] != 0x46:
+        return []
+    data = payload[1:]
+    if not data or len(data) % 9 != 0:
+        return []
     tests: list[MonitorTest] = []
-    index = 0
-    while index + 7 <= len(payload):
-        if payload[index] != 0x46:
-            index += 1
-            continue
-        mid = payload[index + 1]
-        tid = payload[index + 2]
-        value = (payload[index + 3] << 8) | payload[index + 4]
-        limit = (payload[index + 5] << 8) | payload[index + 6]
-        cylinder = MISFIRE_MIDS.get(mid)
-        tid_name = MISFIRE_TIDS.get(tid, f"TID {tid:02X}")
-        if cylinder:
-            name = f"الأسطوانة {cylinder}: {tid_name}"
-        else:
-            name = f"MID {mid:02X} {tid_name}"
-        tests.append(MonitorTest(mid=mid, tid=tid, value=value, limit=limit, cylinder=cylinder, name_ar=name))
-        index += 7
+    for index in range(0, len(data), 9):
+        mid = data[index]
+        tid = data[index + 1]
+        value = (data[index + 3] << 8) | data[index + 4]
+        limit = (data[index + 7] << 8) | data[index + 8]
+        tests.append(_monitor_test(mid, tid, value, limit))
     return tests
 
 
@@ -256,12 +316,58 @@ def encode_vin(vin: str) -> str:
 
 
 def decode_vin(response: str) -> str:
-    payload = parse_hex(response)
-    marker = payload.find(bytes((0x49, 0x02)))
-    if marker < 0:
+    """Accept a reassembled VIN, repeated `49 02` frames, and ELM CAN `0:` lines.
+
+    The line index in `0:` / `1:` is not a data byte. Stripping it as hex shifts the VIN.
+    """
+    lines = []
+    for raw_line in response.replace("\r", "\n").split("\n"):
+        line = raw_line.strip().upper()
+        if not line or line == ">" or "SEARCHING" in line or line == "NO DATA":
+            continue
+        lines.append(line)
+    if not lines:
         raise ValueError("VIN response missing")
-    raw = payload[marker + 3 : marker + 3 + 17]
-    vin = raw.decode("ascii", errors="strict").strip("\x00")
+    if any(re.match(r"^[0-9A-F]:", line) for line in lines):
+        parts: list[bytes] = []
+        for line in lines:
+            if ":" not in line:
+                continue
+            hexpart = re.sub(r"[^0-9A-F]", "", line.split(":", 1)[1])
+            if not hexpart or len(hexpart) % 2:
+                continue
+            parts.append(bytes.fromhex(hexpart))
+        return _vin_from_pieces(parts)
+    return _vin_from_pieces([parse_hex("\n".join(lines))])
+
+
+def _vin_from_pieces(pieces: list[bytes]) -> str:
+    blob = b"".join(pieces)
+    vin_bytes = bytearray()
+    index = 0
+    while index + 2 < len(blob):
+        if blob[index] == 0x49 and blob[index + 1] == 0x02:
+            index += 3
+            next_header = index
+            while next_header + 1 < len(blob):
+                if blob[next_header] == 0x49 and blob[next_header + 1] == 0x02:
+                    break
+                next_header += 1
+            else:
+                next_header = len(blob)
+            vin_bytes += blob[index:next_header]
+            index = next_header
+            continue
+        index += 1
+    if len(vin_bytes) < 17 and pieces:
+        # CAN continuation lines after the first frame have no 49 02 header.
+        first = pieces[0]
+        marker = first.find(bytes((0x49, 0x02)))
+        if marker >= 0:
+            vin_bytes = bytearray(first[marker + 3 :])
+            for extra in pieces[1:]:
+                vin_bytes += extra
+    vin = bytes(vin_bytes[:17]).decode("ascii", errors="strict").strip("\x00")
     if len(vin) != 17:
         raise ValueError(f"short VIN: {vin!r}")
     return vin

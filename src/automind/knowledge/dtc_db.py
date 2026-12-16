@@ -88,6 +88,6 @@ def _license(value: str) -> LicenseTier:
 
 
 def _rule(value: str) -> LiveRule:
-    if value in ("none", "voltage", "misfire", "circuit", "owner"):
+    if value in ("none", "voltage", "charging", "misfire", "circuit", "owner"):
         return value
     raise ValueError(f"bad live rule {value}")

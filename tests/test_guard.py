@@ -83,6 +83,17 @@ def test_audit_detects_tampering(tmp_path):
     assert "تغيّر" in detail
 
 
+def test_audit_detects_a_truncated_tail(tmp_path):
+    log = AuditLog(tmp_path / "audit.jsonl")
+    log.append({"kind": "denied", "operation": "odometer_edit"})
+    log.append({"kind": "denied", "operation": "ecu_flash"})
+    lines = (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+    (tmp_path / "audit.jsonl").write_text(lines[0] + "\n", encoding="utf-8")
+    ok, detail = log.verify()
+    assert ok is False
+    assert "المرساة" in detail
+
+
 def test_every_operation_is_classified(tmp_path):
     guard = Guard(AuditLog(tmp_path / "audit.jsonl"))
     for operation in Operation.ALL:

@@ -38,6 +38,38 @@ def test_dtc_list_and_vin_and_mode06():
     assert tests[0].limit == 20
 
 
+def test_can_count_byte_and_a_second_module_are_not_codes():
+    one_module = bytes.fromhex("430204550457")
+    assert decode_dtc_response(one_module, 0x03, can=True) == ["P0455", "P0457"]
+    two_modules = bytes.fromhex("430104554300")
+    assert decode_dtc_response(two_modules, 0x03, can=True) == ["P0455"]
+    classic = bytes.fromhex("4304550457000043000000000000")
+    assert decode_dtc_response(classic, 0x03, can=False) == ["P0455", "P0457"]
+
+
+def test_vin_frames_from_a_real_elm_layout():
+    vin = "LBEYFAAB1SX000155"
+    segmented = "\n".join(
+        [
+            "014",
+            "0: 49 02 01 4C 42 45",
+            "1: 59 46 41 41 42 31 53",
+            "2: 58 30 30 30 31 35 35",
+        ]
+    )
+    assert decode_vin(segmented) == vin
+    framed = "\n".join(
+        [
+            "49 02 01 4C 42 45 59",
+            "49 02 02 46 41 41 42",
+            "49 02 03 31 53 58 30",
+            "49 02 04 30 30 31 35",
+            "49 02 05 35",
+        ]
+    )
+    assert decode_vin(framed) == vin
+
+
 def test_readiness_marks_evap_incomplete():
     raw = encode_readiness(True, 2, {"أبخرة الوقود": False, "الاختلال": True})
     mil, count, items = decode_readiness(raw)

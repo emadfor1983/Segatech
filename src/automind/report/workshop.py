@@ -21,8 +21,9 @@ def build_report(
 ) -> ReportView:
     codes = [_code_line(item.title_ar, item.code, item.severity) for item in scan.stored]
     codes += [f"معلّق {item.code}: {item.title_ar}" for item in scan.pending if item.code not in {c.code for c in scan.stored}]
+    codes += [f"دائم {item.code}: {item.title_ar}" for item in scan.permanent]
     if not codes:
-        codes = ["ما في أكواد مخزّنة ولا معلّقة بهاالقراءة."]
+        codes = ["ما في أكواد مخزّنة ولا معلّقة ولا دائمة بهاالقراءة."]
 
     freeze = []
     for frame in scan.freeze:
