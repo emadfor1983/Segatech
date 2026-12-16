@@ -89,10 +89,24 @@ def misfire_insight(tests: list[MonitorTest], pending: list[str]) -> InsightView
     return None
 
 
-def cylinder_hot(tests: list[MonitorTest], code: str) -> bool:
+def _current_cycle(tests: list[MonitorTest], code: str) -> list[MonitorTest]:
     if code == "P0300":
-        return any(test.tid == 0x0C and test.value > test.limit for test in tests)
-    if len(code) == 5 and code.startswith("P030") and code[4].isdigit():
+        return [test for test in tests if test.tid == 0x0C]
+    if len(code) == 5 and code.startswith("P030") and code[4].isdigit() and code[4] != "0":
         cylinder = int(code[4])
-        return any(test.tid == 0x0C and test.cylinder == cylinder and test.value > test.limit for test in tests)
-    return False
+        return [test for test in tests if test.tid == 0x0C and test.cylinder == cylinder]
+    return []
+
+
+def cylinder_hot(tests: list[MonitorTest], code: str) -> bool:
+    return any(test.value > test.limit for test in _current_cycle(tests, code))
+
+
+def misfire_confirmed_quiet(tests: list[MonitorTest], code: str) -> bool:
+    """True only when this code has a current-cycle monitor and it is inside the limit.
+
+    An empty Mode 06 list, or a negative response turned into no rows, is not
+    evidence that the misfire stopped.
+    """
+    current = _current_cycle(tests, code)
+    return bool(current) and all(test.value <= test.limit for test in current)

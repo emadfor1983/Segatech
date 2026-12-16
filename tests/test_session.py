@@ -3,7 +3,7 @@ import pytest
 from automind.agent.diagnostician import Diagnostician
 from automind.guard.audit import AuditLog
 from automind.guard.policy import CLEAR_PHRASE, Guard
-from automind.knowledge.dtc_db import DtcDb
+from automind.knowledge.dtc_db import DEFAULT_CSV, DtcDb
 from automind.obd.elm import ElmClient, GatewayDenied
 from automind.obd.simulator import SimTransport, load_scenario
 
@@ -129,6 +129,28 @@ def test_moving_car_cannot_clear_and_unknown_code_is_not_guessed(tmp_path):
     unknown = agent.db.lookup("P0999")
     assert unknown.causes_ar == []
     assert "خمّن" in unknown.explanation_ar
+
+
+def test_misfire_clear_needs_a_quiet_monitor_and_no_pending_code(tmp_path):
+    agent = _agent(tmp_path)
+    agent.connect_scenario("misfire_fixed")
+    assert agent.scan().clear_ready is True
+
+    agent.link.transport.ecu.mode06 = []
+    missing = agent.scan()
+    assert missing.clear_ready is False
+    assert any("العطل" in reason for reason in missing.clear_blockers_ar)
+
+    agent.connect_scenario("misfire_fixed")
+    agent.link.transport.ecu.pending = ["P0301"]
+    pending = agent.scan()
+    assert pending.pending[0].code == "P0301"
+    assert pending.clear_ready is False
+
+
+def test_dtc_table_loads_with_the_package():
+    assert DEFAULT_CSV.is_file()
+    assert DtcDb().lookup("P0455").causes_ar
 
 
 def test_commercial_mode_hides_unlicensed_prose():

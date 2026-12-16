@@ -28,7 +28,7 @@ from automind.models import (
     ScanView,
     VerificationView,
 )
-from automind.monitor.predictive import battery_insight, cylinder_hot, misfire_insight
+from automind.monitor.predictive import battery_insight, cylinder_hot, misfire_confirmed_quiet, misfire_insight
 from automind.obd.codec import PID_NAMES
 from automind.obd.elm import ElmClient, GatewayDenied
 from automind.obd.serial_transport import SerialTransport
@@ -512,7 +512,7 @@ class Diagnostician:
                 return "passed"
             return "active"
         if code.live_rule == "misfire":
-            if cylinder_hot(mode06, code.code):
+            if code.code in pending or not misfire_confirmed_quiet(mode06, code.code):
                 return "active"
             return "passed"
         if code.live_rule == "circuit":
